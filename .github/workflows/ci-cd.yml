@@ -28,6 +28,7 @@ jobs:
   test:
     name: Тесты коллектора
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,6 +47,7 @@ jobs:
     name: Запуск в Docker Compose
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Сборка и запуск
@@ -66,6 +68,7 @@ jobs:
     name: Деплой в Docker Swarm
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Деплой стека
@@ -77,6 +80,14 @@ jobs:
         run: |
           docker stack services netmon
           docker stack ps netmon --no-trunc
+      - name: Проверка изнутри контейнера прокси
+        if: failure()
+        run: |
+          # Отделяет проблему сервисов от проблемы публикации порта 80
+          c=$(docker ps -q -f name=netmon_proxy | head -1)
+          for path in /nginx-health /collector/health /prometheus/-/ready /alertmanager/-/ready /api/health; do
+            echo "$path: $(docker exec "$c" wget -q -T 5 -O /dev/null -S "http://127.0.0.1$path" 2>&1 | grep -m1 HTTP || echo нет ответа)"
+          done
       - name: Логи при ошибке
         if: failure()
         run: |
@@ -91,6 +102,7 @@ jobs:
     name: Деплой в Kubernetes
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Создание кластера kind

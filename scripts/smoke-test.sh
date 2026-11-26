@@ -41,7 +41,7 @@ fi
 echo "==> Проверка целей Prometheus (все должны быть up)"
 start=$SECONDS
 while true; do
-  targets=$(curl -s "$BASE/prometheus/api/v1/targets")
+  targets=$(curl -s -m 10 "$BASE/prometheus/api/v1/targets")
   up=$(echo "$targets" | grep -o '"health":"up"' | wc -l | tr -d ' ')
   bad=$(echo "$targets" | grep -oE '"health":"(down|unknown)"' | wc -l | tr -d ' ')
   if [ "$up" -ge 5 ] && [ "$bad" -eq 0 ]; then
