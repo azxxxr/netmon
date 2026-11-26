@@ -1,0 +1,128 @@
+# NetMon — система мониторинга сетевой активности в реальном времени.
+#
+# Один файл используется в двух режимах:
+#   docker compose up -d --build                   — локальная разработка (сеть bridge)
+#   NETWORK_DRIVER=overlay docker stack deploy ... — кластер Docker Swarm (сеть overlay)
+# Секция build игнорируется Swarm, секция deploy — Compose (кроме replicas).
+
+x-restart: &swarm-restart
+  restart_policy:
+    condition: on-failure
+    delay: 5s
+    max_attempts: 5
+
+services:
+  # 1. Собственный коллектор сетевой статистики (Python)
+  collector:
+    image: ${REGISTRY:-localhost:5001}/netmon-collector:${TAG:-1.0}
+    build: ./collector
+    environment:
+      SAMPLE_INTERVAL: "1"
+      ANOMALY_THRESHOLD_BPS: "5000000"
+      TZ: "MSK-3"                    # московское время в журнале оповещений
+    volumes:
+      - /proc:/host/proc:ro          # доступ к сетевой статистике всего узла
+    networks: [netmon]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      <<: *swarm-restart
+
+  # 2. Системные метрики узла
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    networks: [netmon]
+    restart: unless-stopped
+    deploy:
+      mode: global                   # по одному экземпляру на каждом узле кластера
+      <<: *swarm-restart
+
+  # 3. Сбор и хранение метрик, вычисление правил оповещений
+  prometheus:
+    image: ${REGISTRY:-localhost:5001}/netmon-prometheus:${TAG:-1.0}
+    build: ./prometheus
+    volumes:
+      - prometheus-data:/prometheus
+    networks: [netmon]
+    depends_on: [collector, node-exporter, alertmanager]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      <<: *swarm-restart
+
+  # 4. Обработка и маршрутизация оповещений
+  alertmanager:
+    image: ${REGISTRY:-localhost:5001}/netmon-alertmanager:${TAG:-1.0}
+    build: ./alertmanager
+    volumes:
+      - alertmanager-data:/alertmanager
+    networks: [netmon]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      <<: *swarm-restart
+
+  # 5. Визуализация — дашборды
+  grafana:
+    image: ${REGISTRY:-localhost:5001}/netmon-grafana:${TAG:-1.0}
+    build: ./grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-netmon}
+    volumes:
+      - grafana-data:/var/lib/grafana
+    networks: [netmon]
+    depends_on: [prometheus]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      <<: *swarm-restart
+
+  # 6. Обратный прокси — единственный сервис, открытый наружу
+  proxy:
+    image: ${REGISTRY:-localhost:5001}/netmon-proxy:${TAG:-1.0}
+    build: ./proxy
+    ports:
+      - "80:80"
+    networks: [netmon]
+    depends_on: [grafana, prometheus, alertmanager, collector]
+    restart: unless-stopped
+    deploy:
+      # в Swarm — 2 реплики (отказоустойчивость), в Compose — 1, т.к. порт 80 один
+      replicas: ${PROXY_REPLICAS:-1}
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first           # обновление без простоя
+      <<: *swarm-restart
+
+  # 7. Генератор нагрузки для демонстрации
+  traffic-gen:
+    image: ${REGISTRY:-localhost:5001}/netmon-traffic-gen:${TAG:-1.0}
+    build: ./traffic-gen
+    environment:
+      BASE_URL: http://proxy
+      INTERVAL: "2"
+      PAYLOAD_MB: "1"
+      BURST_EVERY: "60"              # раз в ~2 минуты — всплеск трафика
+      BURST_MB: "150"
+    networks: [netmon]
+    depends_on: [proxy]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      <<: *swarm-restart
+
+networks:
+  netmon:
+    driver: ${NETWORK_DRIVER:-bridge}
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

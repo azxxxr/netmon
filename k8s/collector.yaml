@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collector
+  namespace: netmon
+  labels: {app: collector}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: collector}
+  template:
+    metadata:
+      labels: {app: collector}
+    spec:
+      containers:
+        - name: collector
+          image: localhost:5001/netmon-collector:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - {name: SAMPLE_INTERVAL, value: "1"}
+            - {name: ANOMALY_THRESHOLD_BPS, value: "5000000"}
+            - {name: TZ, value: "MSK-3"}
+          volumeMounts:
+            - {name: host-proc, mountPath: /host/proc, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - name: host-proc
+          hostPath: {path: /proc}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: collector
+  namespace: netmon
+spec:
+  selector: {app: collector}
+  ports:
+    - {port: 8000, targetPort: 8000}

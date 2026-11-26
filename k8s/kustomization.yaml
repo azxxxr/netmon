@@ -1,0 +1,13 @@
+# Применение: kubectl apply -k k8s/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: netmon
+resources:
+  - namespace.yaml
+  - collector.yaml
+  - node-exporter.yaml
+  - alertmanager.yaml
+  - prometheus.yaml
+  - grafana.yaml
+  - proxy.yaml
+  - traffic-gen.yaml

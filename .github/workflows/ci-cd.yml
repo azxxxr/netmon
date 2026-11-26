@@ -1,0 +1,164 @@
+# CI/CD системы NetMon
+#
+# Этапы:
+#   1. test         — линтер и модульные тесты коллектора
+#   2. e2e-compose  — запуск всей системы в Docker Compose и smoke-тест
+#   3. e2e-swarm    — деплой в кластер Docker Swarm через локальный реестр и smoke-тест
+#   4. e2e-k8s      — деплой в Kubernetes (kind) и smoke-тест
+#   5. publish      — сборка мультиплатформенных образов (amd64 + arm64)
+#                     и публикация в Docker Hub (только ветка main)
+#
+# Для публикации добавьте в Settings → Secrets and variables → Actions:
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  REGISTRY: localhost:5001
+  TAG: "1.0"
+
+jobs:
+  test:
+    name: Тесты коллектора
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Установка зависимостей
+        run: pip install -r collector/requirements-dev.txt
+      - name: Линтер flake8
+        run: cd collector && flake8 netmon tests
+      - name: Модульные тесты
+        run: pytest -v collector/tests
+      - name: Проверка docker-compose.yml
+        run: docker compose config -q
+
+  e2e-compose:
+    name: Запуск в Docker Compose
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка и запуск
+        run: docker compose up -d --build
+      - name: Smoke-тест
+        run: ./scripts/smoke-test.sh http://localhost
+      - name: Список контейнеров
+        if: always()
+        run: docker compose ps
+      - name: Логи при ошибке
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Остановка
+        if: always()
+        run: docker compose down -v
+
+  e2e-swarm:
+    name: Деплой в Docker Swarm
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Деплой стека
+        run: ./scripts/swarm-up.sh
+      - name: Smoke-тест
+        run: ./scripts/smoke-test.sh http://localhost
+      - name: Состояние сервисов
+        if: always()
+        run: |
+          docker stack services netmon
+          docker stack ps netmon --no-trunc
+      - name: Логи при ошибке
+        if: failure()
+        run: |
+          for s in $(docker stack services netmon --format '{{.Name}}'); do
+            echo "=== $s"; docker service logs --tail 50 "$s" || true
+          done
+      - name: Удаление стека
+        if: always()
+        run: ./scripts/swarm-down.sh
+
+  e2e-k8s:
+    name: Деплой в Kubernetes
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Создание кластера kind
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: netmon
+      - name: Сборка образов и загрузка в кластер
+        run: |
+          docker compose build
+          for s in collector prometheus alertmanager grafana proxy traffic-gen; do
+            kind load docker-image "$REGISTRY/netmon-$s:$TAG" --name netmon
+          done
+      - name: Применение манифестов
+        run: |
+          kubectl apply -k k8s/
+          for d in collector alertmanager prometheus grafana proxy traffic-gen; do
+            kubectl -n netmon rollout status deployment/$d --timeout=240s
+          done
+          kubectl -n netmon rollout status daemonset/node-exporter --timeout=120s
+      - name: Smoke-тест
+        run: |
+          kubectl -n netmon port-forward svc/proxy 8080:80 >/dev/null 2>&1 &
+          sleep 3
+          ./scripts/smoke-test.sh http://localhost:8080
+      - name: Состояние при ошибке
+        if: failure()
+        run: |
+          kubectl -n netmon get all
+          kubectl -n netmon describe pods | tail -100
+          kubectl -n netmon logs deployment/proxy --tail 50 || true
+
+  publish:
+    name: Публикация образов в Docker Hub
+    needs: [e2e-compose, e2e-swarm, e2e-k8s]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    strategy:
+      matrix:
+        service: [collector, prometheus, alertmanager, grafana, proxy, traffic-gen]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверка секретов
+        id: check
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "Секреты Docker Hub не заданы — публикация пропущена"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-qemu-action@v3
+        if: steps.check.outputs.skip != 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.check.outputs.skip != 'true'
+      - uses: docker/login-action@v3
+        if: steps.check.outputs.skip != 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Сборка и публикация ${{ matrix.service }}
+        if: steps.check.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          platforms: linux/amd64,linux/arm64      # Intel и Apple Silicon
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/netmon-${{ matrix.service }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/netmon-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}

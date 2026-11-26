@@ -1,0 +1,47 @@
+# Правила оповещений NetMon
+groups:
+  - name: network
+    rules:
+      - alert: HighNetworkTraffic
+        expr: sum(rate(netmon_interface_receive_bytes_total{interface!="lo"}[30s])) + sum(rate(netmon_interface_transmit_bytes_total{interface!="lo"}[30s])) > 5e6
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Высокий сетевой трафик: {{ $value | humanize }}Б/с"
+          description: "Суммарная скорость приёма и передачи превышает 5 МБ/с дольше 15 секунд."
+
+      - alert: InterfaceErrors
+        expr: sum by (interface) (rate(netmon_interface_receive_errors_total[1m]) + rate(netmon_interface_transmit_errors_total[1m])) > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ошибки на интерфейсе {{ $labels.interface }}"
+
+      - alert: TooManyTcpConnections
+        expr: sum(netmon_tcp_connections{state="ESTABLISHED"}) > 500
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Слишком много TCP-соединений: {{ $value }}"
+
+      - alert: ManyTimeWaitConnections
+        expr: sum(netmon_tcp_connections{state="TIME_WAIT"}) > 1000
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "Много соединений в TIME_WAIT: {{ $value }}"
+
+  - name: availability
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Сервис {{ $labels.job }} недоступен"
+          description: "Prometheus не может получить метрики {{ $labels.instance }} дольше 15 секунд."

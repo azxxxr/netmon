@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>NetMon — сетевая активность</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; margin: 24px;
+         background: #f6f7f9; color: #1d2433; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .muted { color: #6b7280; font-size: 13px; }
+  .cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
+  .card { background: #fff; border-radius: 10px; padding: 12px 16px; min-width: 150px;
+          box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .card b { display: block; font-size: 22px; margin-top: 4px; }
+  .alarm { background: #fde8e8; }
+  canvas { background: #fff; border-radius: 10px; width: 100%; height: 240px; }
+  table { border-collapse: collapse; background: #fff; border-radius: 10px; width: 100%;
+          margin-top: 16px; font-size: 14px; }
+  th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid #eef0f3; }
+  th { color: #6b7280; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>NetMon — мониторинг сетевой активности</h1>
+<div class="muted">Данные обновляются каждую секунду · источник: <span id="mode">—</span></div>
+
+<div class="cards">
+  <div class="card">Входящий трафик<b id="rx">—</b></div>
+  <div class="card">Исходящий трафик<b id="tx">—</b></div>
+  <div class="card">TCP ESTABLISHED<b id="est">—</b></div>
+  <div class="card">Портов LISTEN<b id="listen">—</b></div>
+  <div class="card" id="anomalyCard">Состояние<b id="anomaly">—</b></div>
+</div>
+
+<canvas id="chart" width="1200" height="240"></canvas>
+
+<div class="grid">
+  <table>
+    <thead><tr><th>Интерфейс</th><th>Приём</th><th>Передача</th><th>Всего принято</th></tr></thead>
+    <tbody id="ifaces"></tbody>
+  </table>
+  <table>
+    <thead><tr><th>Последние оповещения</th><th>Статус</th><th>Время</th></tr></thead>
+    <tbody id="alerts"></tbody>
+  </table>
+</div>
+
+<script>
+// Относительные пути, чтобы страница работала и за прокси (/collector/)
+const fmtRate = v => {
+  const u = ["Б/с", "КБ/с", "МБ/с", "ГБ/с"]; let i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + " " + u[i];
+};
+const fmtBytes = v => fmtRate(v).replace("/с", "");
+
+function drawChart(history) {
+  const c = document.getElementById("chart"), g = c.getContext("2d");
+  const W = c.width, H = c.height, pad = 30;
+  g.clearRect(0, 0, W, H);
+  if (history.length < 2) return;
+  const max = Math.max(1, ...history.map(p => Math.max(p.rx, p.tx)));
+  const x = i => pad + (W - 2 * pad) * i / (history.length - 1);
+  const y = v => H - pad - (H - 2 * pad) * v / max;
+  g.strokeStyle = "#e5e7eb"; g.beginPath(); g.moveTo(pad, H - pad); g.lineTo(W - pad, H - pad); g.stroke();
+  [["rx", "#2563eb", [], 3], ["tx", "#16a34a", [8, 6], 2]].forEach(([k, color, dash, w]) => {
+    g.strokeStyle = color; g.lineWidth = w; g.setLineDash(dash); g.beginPath();
+    history.forEach((p, i) => i ? g.lineTo(x(i), y(p[k])) : g.moveTo(x(i), y(p[k])));
+    g.stroke();
+  });
+  g.setLineDash([]);
+  g.fillStyle = "#6b7280"; g.font = "12px sans-serif";
+  g.fillText("макс. " + fmtRate(max) + "   синий — приём, зелёный пунктир — передача", pad, 16);
+}
+
+async function refresh() {
+  try {
+    const [s, h, a] = await Promise.all(
+      ["api/stats", "api/history", "api/alerts"].map(u => fetch(u).then(r => r.json())));
+    document.getElementById("mode").textContent =
+      (s.mode === "host" ? "сеть узла" : "сеть контейнера") +
+      (s.all_netns ? ", соединения всех контейнеров" : "");
+    document.getElementById("rx").textContent = fmtRate(s.total_rx_bps);
+    document.getElementById("tx").textContent = fmtRate(s.total_tx_bps);
+    document.getElementById("est").textContent = s.tcp_states.ESTABLISHED || 0;
+    document.getElementById("listen").textContent = s.listening_ports.length;
+    document.getElementById("anomaly").textContent = s.anomaly ? "Высокая нагрузка" : "Норма";
+    document.getElementById("anomalyCard").className = "card" + (s.anomaly ? " alarm" : "");
+    // служебные интерфейсы ядра без единого байта трафика не показываем
+    document.getElementById("ifaces").innerHTML = Object.entries(s.interfaces)
+      .filter(([n, d]) => d.rx_bytes + d.tx_bytes > 0)
+      .map(([n, d]) => {
+      const r = s.rates[n] || {rx_bytes: 0, tx_bytes: 0};
+      return `<tr><td>${n}</td><td>${fmtRate(r.rx_bytes)}</td><td>${fmtRate(r.tx_bytes)}</td><td>${fmtBytes(d.rx_bytes)}</td></tr>`;
+    }).join("");
+    document.getElementById("alerts").innerHTML = a.length ? a.slice(0, 8).map(x =>
+      `<tr><td>${x.name}</td><td>${x.status}</td><td>${x.received}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="muted">Оповещений нет</td></tr>`;
+    drawChart(h);
+  } catch (e) { console.error(e); }
+}
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>

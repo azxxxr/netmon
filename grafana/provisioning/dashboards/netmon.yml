@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: netmon
+    folder: NetMon
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

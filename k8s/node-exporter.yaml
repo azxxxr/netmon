@@ -1,0 +1,41 @@
+# DaemonSet — по одному поду на каждом узле кластера
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: netmon
+  labels: {app: node-exporter}
+spec:
+  selector:
+    matchLabels: {app: node-exporter}
+  template:
+    metadata:
+      labels: {app: node-exporter}
+    spec:
+      containers:
+        - name: node-exporter
+          image: prom/node-exporter:v1.8.2
+          args: ["--path.procfs=/host/proc", "--path.sysfs=/host/sys"]
+          ports:
+            - containerPort: 9100
+          volumeMounts:
+            - {name: proc, mountPath: /host/proc, readOnly: true}
+            - {name: sys, mountPath: /host/sys, readOnly: true}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+      volumes:
+        - name: proc
+          hostPath: {path: /proc}
+        - name: sys
+          hostPath: {path: /sys}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-exporter
+  namespace: netmon
+spec:
+  selector: {app: node-exporter}
+  ports:
+    - {port: 9100, targetPort: 9100}

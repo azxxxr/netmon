@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-gen
+  namespace: netmon
+  labels: {app: traffic-gen}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: traffic-gen}
+  template:
+    metadata:
+      labels: {app: traffic-gen}
+    spec:
+      containers:
+        - name: traffic-gen
+          image: localhost:5001/netmon-traffic-gen:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: BASE_URL, value: "http://proxy"}
+            - {name: INTERVAL, value: "2"}
+            - {name: PAYLOAD_MB, value: "1"}
+            - {name: BURST_EVERY, value: "60"}
+            - {name: BURST_MB, value: "150"}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 64Mi}

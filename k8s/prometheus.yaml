@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: netmon
+  labels: {app: prometheus}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      containers:
+        - name: prometheus
+          image: localhost:5001/netmon-prometheus:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9090
+          readinessProbe:
+            httpGet: {path: /prometheus/-/ready, port: 9090}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /prometheus/-/healthy, port: 9090}
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          volumeMounts:
+            - {name: data, mountPath: /prometheus}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+      volumes:
+        - name: data
+          emptyDir: {}          # для демонстрации; в продуктиве — PersistentVolumeClaim
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: netmon
+spec:
+  selector: {app: prometheus}
+  ports:
+    - {port: 9090, targetPort: 9090}
